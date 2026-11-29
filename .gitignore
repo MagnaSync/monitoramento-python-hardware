@@ -1,0 +1,12 @@
+# Dependências
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Variáveis de ambiente (nunca enviar para o GitHub!)
+.env
+
+# IDEs
+.idea/
+.vscode/
