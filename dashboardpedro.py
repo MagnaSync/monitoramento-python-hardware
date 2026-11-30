@@ -337,9 +337,27 @@ def menu_monitorar(id_equipamento, ids):
         return
 
     cursor.execute(
-        "SELECT cm.id, cm.descricao, cm.biblioteca, cm.comando, u.medida "
-        "FROM comandos cm JOIN unidade u ON u.id = cm.fkUnidade "
-        "WHERE cm.fkTipo = %s ORDER BY cm.id", (componente[1],))
+    """
+    SELECT
+        cm.id,
+        cm.descricao,
+        cm.biblioteca,
+        cm.comando,
+        CASE
+            WHEN cm.comando LIKE '%percent%' THEN '%'
+            ELSE u.medida
+        END AS medida
+    FROM comandos cm
+    JOIN componente c ON c.fkTipo = cm.fkTipo
+    JOIN unidade u ON u.id = c.fkUnidade
+    WHERE cm.fkTipo = %s
+      AND c.id = %s
+    ORDER BY cm.id
+    """,
+    (componente[1], componente[0])
+    )
+
+    
     opcoes = cursor.fetchall()
 
     if len(opcoes) == 0:
