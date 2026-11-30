@@ -1,22 +1,28 @@
 import time as t
 import os
+import requests
 
 import psutil as p
 from mysql.connector import connection
+from dotenv import load_dotenv
+
+load_dotenv()   # carrega as variáveis do arquivo .env
 
 INTERVALO_CAPTURA = 60     # segundos entre leituras
 GB = 1024 ** 3
 MB = 1000000
+
+SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL")
 
 ARGUMENTOS = {"disk_usage": "/", "cpu_percent": 1}
 
 CATEGORIAS = {"Atenção": 1, "Crítico": 2, "Bloqueio": 3}   # ids da tabela categoria_alerta
 
 conexao = connection.MySQLConnection(
-    host=os.environ.get("DB_HOST", "localhost"),
-    user=os.environ.get("DB_USER", "aluno2"),
-    password=os.environ.get("DB_PASSWORD", "sptech"),
-    database=os.environ.get("DB_DATABASE", "magnasync"),
+    host=os.environ["DB_HOST"],
+    user=os.environ["DB_USER"],
+    password=os.environ["DB_PASSWORD"],
+    database=os.environ["DB_DATABASE"],
 )
 conexao.autocommit = True   # assim o menu enxerga o que for inserido no banco sem reiniciar
 cursor = conexao.cursor()
@@ -210,6 +216,27 @@ def classificar(tipo, valor):
     return "Normal"
 
 
+
+def enviar_slack(mensagem):
+    if not SLACK_WEBHOOK_URL:
+        print("SLACK_WEBHOOK_URL não configurado.")
+        return
+    try:
+        resp = requests.post(SLACK_WEBHOOK_URL, json={"text": mensagem}, timeout=5)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        print(f"Falha ao enviar para o Slack: {e}")
+
+
+
+def alertar(tipo, mensagem):
+    """Envia só se já passou o intervalo desde o último alerta desse tipo."""
+    enviar_slack(mensagem)
+    
+
+
+
+
 def monitorar(id_equipamento, componente, opcao):
     id_componente = componente[0]
     id_parametro = None
@@ -238,6 +265,11 @@ def monitorar(id_equipamento, componente, opcao):
                     cursor.execute(
                         "INSERT INTO alerta (data_hora, leitura_id, categoria_alerta_id) VALUES (NOW(), %s, %s)",
                         (id_leitura, CATEGORIAS[status]))
+                    alertar(componente, f":warning: {componente[2]} {componente[3]} {componente[4]} em {valor:.1f}% (limite {status})")
+
+
+
+                    #Terminar aqui
                 status_anterior = status
             else:
                 print(f"{nome}: {valor} {medida}")
