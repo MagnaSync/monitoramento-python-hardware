@@ -184,11 +184,13 @@ def ler_valor(biblioteca, comando, medida):
     return round(valor, 2)
 
 
-def pegar_parametro(id_equipamento, id_componente):
-    # a tabela leitura exige uma linha em parametro (máquina + componente); aqui ela é criada sozinha, sem métrica
+def pegar_parametro(id_equipamento, id_componente, id_comando):
+    # A tabela leitura aponta para parametro (fkMetrica, fkEquipamento, fkComponente).
+    # Cada comando (percentual, total, disponível...) tem o seu parametro, com o id do
+    # comando guardado em parametro.metrica. É assim que se sabe qual métrica é cada leitura.
     cursor.execute(
-        "SELECT id FROM parametro WHERE fkEquipamento = %s AND fkComponente = %s",
-        (id_equipamento, id_componente))
+        "SELECT id FROM parametro WHERE fkEquipamento = %s AND fkComponente = %s AND metrica = %s",
+        (id_equipamento, id_componente, id_comando))
     resultado = cursor.fetchone()
     if resultado is not None:
         return resultado[0]
@@ -196,8 +198,8 @@ def pegar_parametro(id_equipamento, id_componente):
     cursor.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM parametro")
     novo_id = cursor.fetchone()[0]
     cursor.execute(
-        "INSERT INTO parametro (id, fkEquipamento, fkComponente) VALUES (%s, %s, %s)",
-        (novo_id, id_equipamento, id_componente))
+        "INSERT INTO parametro (id, fkEquipamento, fkComponente, metrica) VALUES (%s, %s, %s, %s)",
+        (novo_id, id_equipamento, id_componente, id_comando))
     return novo_id
 
 
@@ -269,7 +271,7 @@ def monitorar(id_equipamento, componente, opcoes):
     tipo = componente[2]
     completo = len(opcoes) > 1
     nome = f"{tipo} - captura completa" if completo else f"{tipo} - {opcoes[0][1]}"
-    id_parametro = None
+    parametros = {}         # id do comando -> id do parametro
     status_anterior = {}    # id do comando -> último status (só grava alerta quando muda)
     ciclo = 0
 
@@ -292,13 +294,13 @@ def monitorar(id_equipamento, componente, opcoes):
                     opcoes.remove(opcao)
                     continue
 
-                if id_parametro is None:   # só cria o parâmetro depois que a leitura funcionou
-                    id_parametro = pegar_parametro(id_equipamento, id_componente)
+                if id_comando not in parametros:   # só cria o parâmetro depois que a leitura funcionou
+                    parametros[id_comando] = pegar_parametro(id_equipamento, id_componente, id_comando)
 
                 cursor.execute(
-                    "INSERT INTO leitura (fkEquipamento, fkComponente, fkMetrica, fkComando, valor, data_hora) "
-                    "VALUES (%s, %s, %s, %s, %s, NOW())",
-                    (id_equipamento, id_componente, id_parametro, id_comando, valor))
+                    "INSERT INTO leitura (fkEquipamento, fkComponente, fkMetrica, valor, data_hora) "
+                    "VALUES (%s, %s, %s, %s, NOW())",
+                    (id_equipamento, id_componente, parametros[id_comando], valor))
                 id_leitura = cursor.lastrowid
 
                 if medida == "%":    # a discretização só vale para percentual
@@ -347,8 +349,8 @@ def menu_monitorar(id_equipamento, ids):
             WHEN cm.comando LIKE '%percent%' THEN '%'
             ELSE u.medida
         END AS medida
-    FROM comandos cm
-    JOIN componente c ON c.fkTipo = cm.fkTipo
+    FROM comandos as cm
+    JOIN componente as c ON c.fkTipo = cm.fkTipo
     JOIN unidade u ON u.id = c.fkUnidade
     WHERE cm.fkTipo = %s
       AND c.id = %s
@@ -357,7 +359,6 @@ def menu_monitorar(id_equipamento, ids):
     (componente[1], componente[0])
     )
 
-    
     opcoes = cursor.fetchall()
 
     if len(opcoes) == 0:
