@@ -1,25 +1,32 @@
 import time as t
 import os
+import requests
 from datetime import datetime
 
 import psutil as p
 from mysql.connector import connection
+from dotenv import load_dotenv
 
-INTERVALO_CAPTURA = 3     # segundos entre leituras
-CICLOS_PROCESSOS = 5      # grava os processos da RAM a cada 5 ciclos (~15 s)
+load_dotenv()   # carrega as variáveis do arquivo .env
+
+INTERVALO_CAPTURA = 60     # segundos entre leituras
+CICLOS_PROCESSOS = 1       # grava os processos da RAM a cada N ciclos (1 = a cada leitura)
+GRAVAR_PROCESSOS = True    # False desliga a gravação dos processos (card "maior consumo" da dashboard de RAM)
 GB = 1024 ** 3
 MB = 1000000
 MIB = 1024 ** 2
+
+SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL")
 
 ARGUMENTOS = {"disk_usage": "/", "cpu_percent": 1}
 
 CATEGORIAS = {"Atenção": 1, "Crítico": 2, "Bloqueio": 3}   # ids da tabela categoria_alerta
 
 conexao = connection.MySQLConnection(
-    host=os.environ.get("DB_HOST", "127.0.0.1"),
-    user=os.environ.get("DB_USER", "aluno2"),
-    password=os.environ.get("DB_PASSWORD", "sptech"),
-    database=os.environ.get("DB_DATABASE", "magnasync_pedro"),
+    host=os.environ["DB_HOST"],
+    user=os.environ["DB_USER"],
+    password=os.environ["DB_PASSWORD"],
+    database=os.environ["DB_DATABASE"],
 )
 conexao.autocommit = True   # assim o menu enxerga o que for inserido no banco sem reiniciar
 cursor = conexao.cursor()
@@ -69,12 +76,7 @@ def cadastrar_maquina(mac):
         print("\nHospital inválido.")
         return
 
-    # nome amigável que aparece no select da dashboard (pode ficar vazio)
-    nome = input("Nome da máquina (ex.: Servidor PACS 01): ").strip()[:100] or None
-
-    cursor.execute(
-        "INSERT INTO equipamento (mac_adress, hospital_id, nome) VALUES (%s, %s, %s)",
-        (mac, hospital_id, nome))
+    cursor.execute("INSERT INTO equipamento (mac_adress, hospital_id) VALUES (%s, %s)", (mac, hospital_id))
 
     print("\nMáquina cadastrada! Faça o login acessando a Opção 1.")
 
@@ -204,7 +206,7 @@ def pegar_parametro(id_equipamento, id_componente, id_comando):
 
 
 def classificar(tipo, valor):
-    # Os mesmos limites de RAM estão em src/models/dashboardpedroModel.js (LIMITES_RAM).
+    # Os limites de RAM também estão em src/models/dashboardpedroModel.js (LIMITES_RAM).
     # Se mudar aqui, mude lá também.
     if tipo == "Ram":
         atencao, critico, bloqueio = 75, 85, 90
@@ -222,7 +224,25 @@ def classificar(tipo, valor):
     return "Normal"
 
 
-# Processos que mais consomem RAM (alimenta o card da dashboard)
+
+def enviar_slack(mensagem):
+    if not SLACK_WEBHOOK_URL:
+        print("SLACK_WEBHOOK_URL não configurado.")
+        return
+    try:
+        resp = requests.post(SLACK_WEBHOOK_URL, json={"text": mensagem}, timeout=5)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        print(f"Falha ao enviar para o Slack: {e}")
+
+
+
+def alertar(tipo, mensagem):
+    """Envia só se já passou o intervalo desde o último alerta desse tipo."""
+    enviar_slack(mensagem)
+
+
+# Processos que mais consomem RAM (alimenta o card da dashboard de RAM)
 
 def top_processos(quantidade=5):
     # agrupa pelo nome (ex.: vários "postgres" viram um só) e soma a memória residente
@@ -263,27 +283,43 @@ def gravar_processos(id_equipamento):
         print(f"Não foi possível gravar os processos: {erro}")
 
 
-# Monitoramento: uma métrica OU todas de uma vez
+# Comandos (métricas) disponíveis para um componente
 
-def monitorar(id_equipamento, componente, opcoes):
-    # opcoes = lista de comandos: 1 item = uma métrica | vários = captura completa
-    id_componente = componente[0]
-    tipo = componente[2]
-    completo = len(opcoes) > 1
-    nome = f"{tipo} - captura completa" if completo else f"{tipo} - {opcoes[0][1]}"
-    parametros = {}         # id do comando -> id do parametro
-    status_anterior = {}    # id do comando -> último status (só grava alerta quando muda)
+def buscar_comandos(componente):
+    cursor.execute(
+        "SELECT cm.id, cm.descricao, cm.biblioteca, cm.comando, "
+        "IF(cm.comando LIKE '%%percent%%', '%', u.medida) AS medida "
+        "FROM comandos cm "
+        "JOIN componente c ON c.id = %s "
+        "JOIN unidade u ON u.id = c.fkUnidade "
+        "WHERE cm.fkTipo = %s ORDER BY cm.id", (componente[0], componente[1]))
+    return cursor.fetchall()
+
+
+# Monitoramento: uma métrica, todas as métricas de um componente OU todas as de todos os componentes
+
+def monitorar(id_equipamento, tarefas, nome):
+    # tarefas = lista de (componente, comando): 1 item = uma métrica | vários = captura completa
+    completo = len(tarefas) > 1
+    parametros = {}         # (id do componente, id do comando) -> id do parametro
+    status_anterior = {}    # (id do componente, id do comando) -> último status (só grava alerta quando muda)
+    tem_ram = any(componente[2] == "Ram" for componente, _ in tarefas)
     ciclo = 0
 
     print(f"\nMonitorando {nome}. Pressione 'ctrl + c' para voltar ao menu.")
     while True:
         try:
-            if tipo == "Ram" and ciclo % CICLOS_PROCESSOS == 0:
+            if GRAVAR_PROCESSOS and tem_ram and ciclo % CICLOS_PROCESSOS == 0:
                 gravar_processos(id_equipamento)
 
-            for opcao in list(opcoes):
+            for tarefa in list(tarefas):
+                componente, opcao = tarefa
+                id_componente, tipo = componente[0], componente[2]
                 id_comando, descricao, biblioteca, comando, medida = opcao
+                chave = (id_componente, id_comando)
                 rotulo = f"{tipo} - {descricao}"
+                if completo and tipo == "Processador":   # a máquina tem 2 componentes desse tipo
+                    rotulo = f"{tipo} ({componente[3]} {componente[4]}) - {descricao}"
 
                 try:
                     valor = ler_valor(biblioteca, comando, medida)
@@ -291,31 +327,36 @@ def monitorar(id_equipamento, componente, opcoes):
                     if not completo:
                         raise
                     print(f"{rotulo}: indisponível nesta máquina ({erro}). Removida da captura.")
-                    opcoes.remove(opcao)
+                    tarefas.remove(tarefa)
                     continue
 
-                if id_comando not in parametros:   # só cria o parâmetro depois que a leitura funcionou
-                    parametros[id_comando] = pegar_parametro(id_equipamento, id_componente, id_comando)
+                if chave not in parametros:   # só cria o parâmetro depois que a leitura funcionou
+                    parametros[chave] = pegar_parametro(id_equipamento, id_componente, id_comando)
 
                 cursor.execute(
                     "INSERT INTO leitura (fkEquipamento, fkComponente, fkMetrica, valor, data_hora) "
                     "VALUES (%s, %s, %s, %s, NOW())",
-                    (id_equipamento, id_componente, parametros[id_comando], valor))
+                    (id_equipamento, id_componente, parametros[chave], valor))
                 id_leitura = cursor.lastrowid
 
                 if medida == "%":    # a discretização só vale para percentual
                     status = classificar(tipo, valor)
                     print(f"{rotulo}: {valor} {medida} | {status}")
-                    anterior = status_anterior.get(id_comando, "Normal")
+                    anterior = status_anterior.get(chave, "Normal")
                     if status != "Normal" and status != anterior:   # grava só quando o status muda
                         cursor.execute(
                             "INSERT INTO alerta (data_hora, leitura_id, categoria_alerta_id) VALUES (NOW(), %s, %s)",
                             (id_leitura, CATEGORIAS[status]))
-                    status_anterior[id_comando] = status
+                        alertar(componente, f":warning: [PACS-SRV-{id_equipamento:02d}] {componente[2]} {componente[3]} {componente[4]} em {valor:.1f}% (limite {status})")
+
+
+
+                        #Terminar aqui
+                    status_anterior[chave] = status
                 else:
                     print(f"{rotulo}: {valor} {medida}")
 
-            if len(opcoes) == 0:
+            if len(tarefas) == 0:
                 print("\nNenhuma métrica disponível para capturar.")
                 break
 
@@ -338,28 +379,7 @@ def menu_monitorar(id_equipamento, ids):
     if componente is None:
         return
 
-    cursor.execute(
-    """
-    SELECT
-        cm.id,
-        cm.descricao,
-        cm.biblioteca,
-        cm.comando,
-        CASE
-            WHEN cm.comando LIKE '%percent%' THEN '%'
-            ELSE u.medida
-        END AS medida
-    FROM comandos as cm
-    JOIN componente as c ON c.fkTipo = cm.fkTipo
-    JOIN unidade u ON u.id = c.fkUnidade
-    WHERE cm.fkTipo = %s
-      AND c.id = %s
-    ORDER BY cm.id
-    """,
-    (componente[1], componente[0])
-    )
-
-    opcoes = cursor.fetchall()
+    opcoes = buscar_comandos(componente)
 
     if len(opcoes) == 0:
         print("\nNenhum comando cadastrado para este componente.")
@@ -369,16 +389,31 @@ def menu_monitorar(id_equipamento, ids):
     for i in range(len(opcoes)):
         print(f"{i + 1} - {opcoes[i][1]} ({opcoes[i][4]})")
     tudo = len(opcoes) + 1
-    print(f"{tudo} - Capturar tudo (todas as métricas de uma vez)")
+    print(f"{tudo} - Capturar tudo (todas as métricas deste componente de uma vez)")
     print("0 - Voltar")
 
     escolha = input("Digite o que você quer: ").strip()
     if escolha == str(tudo):
-        monitorar(id_equipamento, componente, list(opcoes))
+        monitorar(id_equipamento, [(componente, o) for o in opcoes], f"{componente[2]} - captura completa")
     elif escolha.isdigit() and 1 <= int(escolha) <= len(opcoes):
-        monitorar(id_equipamento, componente, [opcoes[int(escolha) - 1]])
+        opcao = opcoes[int(escolha) - 1]
+        monitorar(id_equipamento, [(componente, opcao)], f"{componente[2]} - {opcao[1]}")
     elif escolha != "0":
         print("\nOpção inválida.")
+
+
+def monitorar_tudo(id_equipamento, ids):
+    # todas as métricas de todos os componentes da máquina, no mesmo ciclo
+    tarefas = []
+    for componente in listar_componentes(ids):
+        for opcao in buscar_comandos(componente):
+            tarefas.append((componente, opcao))
+
+    if len(tarefas) == 0:
+        print("\nNenhum comando cadastrado para os componentes desta máquina.")
+        return
+
+    monitorar(id_equipamento, tarefas, "todos os componentes - captura completa")
 
 
 # MENU PRINCIPAL
@@ -392,7 +427,8 @@ def menu_principal(id_equipamento):
     while True:
         print("\nMENU")
         print("1 - Monitorar componentes")
-        print("2 - Sair")
+        print("2 - Capturar tudo (todas as métricas de todos os componentes)")
+        print("3 - Sair")
         print("-----------------------------")
 
         opcao = input("Digite o que você quer: ").strip()
@@ -400,10 +436,12 @@ def menu_principal(id_equipamento):
         if opcao == "1":
             menu_monitorar(id_equipamento, ids)
         elif opcao == "2":
+            monitorar_tudo(id_equipamento, ids)
+        elif opcao == "3":
             print("\nEncerrando programa...")
             break
         else:
-            print("\nOpção inválida, digite 1 ou 2.")
+            print("\nOpção inválida, digite 1, 2 ou 3.")
 
 
 # LOGIN / CADASTRO
