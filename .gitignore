@@ -5,8 +5,10 @@ __pycache__/
 *.pyo
 
 # Variáveis de ambiente (nunca enviar para o GitHub!)
+relatorios/
 .env
 .env.example
+
 # IDEs
 .idea/
 .vscode/
