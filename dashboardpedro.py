@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 load_dotenv()   # carrega as variáveis do arquivo .env
 
-INTERVALO_CAPTURA = 60     # segundos entre leituras
+INTERVALO_CAPTURA = 5    # segundos entre leituras
 CICLOS_PROCESSOS = 1       # grava os processos da RAM a cada N ciclos (1 = a cada leitura)
 GRAVAR_PROCESSOS = True    # False desliga a gravação dos processos (card "maior consumo" da dashboard de RAM)
 GB = 1024 ** 3
