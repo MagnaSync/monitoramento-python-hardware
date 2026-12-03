@@ -6,7 +6,7 @@ __pycache__/
 
 # Variáveis de ambiente (nunca enviar para o GitHub!)
 .env
-
+.env.example
 # IDEs
 .idea/
 .vscode/
