@@ -265,7 +265,7 @@ def monitorar(id_equipamento, componente, opcao):
                     cursor.execute(
                         "INSERT INTO alerta (data_hora, leitura_id, categoria_alerta_id) VALUES (NOW(), %s, %s)",
                         (id_leitura, CATEGORIAS[status]))
-                    alertar(componente, f":warning: {componente[2]} {componente[3]} {componente[4]} em {valor:.1f}% (limite {status})")
+                    alertar(componente, f":warning: [PACS-SRV-{id_equipamento:02d}] {componente[2]} {componente[3]} {componente[4]} em {valor:.1f}% (limite {status})")
 
 
 
