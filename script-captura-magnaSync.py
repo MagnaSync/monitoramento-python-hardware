@@ -13,6 +13,7 @@ GB = 1024 ** 3
 MB = 1000000
 
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL")
+MAC_ADDRESS = os.environ.get("MAC_ADDRESS")
 
 ARGUMENTOS = {"disk_usage": "/", "cpu_percent": 1}
 
@@ -29,16 +30,8 @@ cursor = conexao.cursor()
 
 
 def pegar_mac():
-    stats = p.net_if_stats()
-    for interface, enderecos in p.net_if_addrs().items():
-        if interface not in stats or not stats[interface].isup:
-            continue
-        for endereco in enderecos:
-            if endereco.family == p.AF_LINK:
-                so_digitos = endereco.address.replace("-", "").replace(":", "")
-                if so_digitos != "" and so_digitos != "000000000000":
-                    return endereco.address.replace("-", ":").upper()
-    return None
+    stats = MAC_ADDRESS
+    return stats
 
 
 def buscar_equipamento(mac):
