@@ -564,7 +564,7 @@ def iniciar_solicitacao(id_relatorio):
         UPDATE relatorio
         SET status = 'PROCESSANDO'
         WHERE id = %s
-            AND status = 'PENDENTE';
+            AND status = 'git ';
     """
 
     return executar(sql, (id_relatorio,)) == 1
